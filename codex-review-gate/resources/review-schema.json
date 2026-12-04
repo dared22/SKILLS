@@ -1,0 +1,79 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CodexCodeReviewVerdict",
+  "type": "object",
+  "properties": {
+    "approved": {
+      "type": "boolean",
+      "description": "True only when there are zero blocking issues and the changes are ready to commit."
+    },
+    "summary": {
+      "type": "string",
+      "description": "Brief 1-3 sentence summary of the review outcome."
+    },
+    "blocking_issues": {
+      "type": "array",
+      "description": "Concrete defects that must be fixed before committing. Must be empty when approved is true.",
+      "items": {
+        "type": "object",
+        "properties": {
+          "file": {
+            "type": "string",
+            "description": "Repo-relative path to the affected file."
+          },
+          "line": {
+            "type": ["integer", "null"],
+            "description": "Approximate line number in the file, or null if file-level or architectural."
+          },
+          "severity": {
+            "type": "string",
+            "enum": ["critical", "major"],
+            "description": "critical = broken logic, data loss, security flaw, crash; major = meaningful bug, regression, missing requirement, or critical test gap."
+          },
+          "category": {
+            "type": "string",
+            "enum": [
+              "bug",
+              "security",
+              "correctness",
+              "missing_requirement",
+              "regression",
+              "test_gap"
+            ]
+          },
+          "issue": {
+            "type": "string",
+            "description": "Clear, specific explanation of what is wrong and why it matters."
+          },
+          "suggested_fix": {
+            "type": "string",
+            "description": "Concrete, actionable guidance on how to fix the issue."
+          }
+        },
+        "required": [
+          "file",
+          "line",
+          "severity",
+          "category",
+          "issue",
+          "suggested_fix"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "non_blocking_notes": {
+      "type": "array",
+      "description": "Optional suggestions, minor cleanups, or style nits that do NOT block committing.",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "required": [
+    "approved",
+    "summary",
+    "blocking_issues",
+    "non_blocking_notes"
+  ],
+  "additionalProperties": false
+}
