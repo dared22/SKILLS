@@ -4,9 +4,9 @@ An agent skill that runs an autonomous pre-commit code review loop using the loc
 
 ## How It Works
 
-1. The coding agent finishes a subtask and runs local tests/linters.
+1. The coding agent finishes a subtask, does a quick pass to trim dead code and unnecessary abstractions, and runs local tests/linters.
 2. It runs `scripts/codex-review.sh` against the current git diff.
-3. Codex inspects the diff and surrounding repo files in **read-only, ephemeral** mode and returns a strict JSON verdict (`resources/review-schema.json`) separating `blocking_issues` from `non_blocking_notes`.
+3. Codex inspects the diff and surrounding repo files in **read-only, ephemeral** mode and returns a strict JSON verdict (`resources/review-schema.json`) checking for bugs, security issues, missed requirements, test gaps, and concrete bloat/over-engineering (`blocking_issues`) vs. optional suggestions (`non_blocking_notes`).
 4. If Codex reports blocking issues (exit code `1`), the agent fixes them, re-runs tests, and re-runs the review — up to **3 rounds** before escalating.
 5. Once Codex approves (exit code `0`), the agent commits the subtask.
 

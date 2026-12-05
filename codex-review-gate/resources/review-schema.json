@@ -28,7 +28,7 @@
           "severity": {
             "type": "string",
             "enum": ["critical", "major"],
-            "description": "critical = broken logic, data loss, security flaw, crash; major = meaningful bug, regression, missing requirement, or critical test gap."
+            "description": "critical = broken logic, data loss, security flaw, crash; major = meaningful bug, regression, missing requirement, critical test gap, or clear bloat/over-engineering."
           },
           "category": {
             "type": "string",
@@ -38,7 +38,8 @@
               "correctness",
               "missing_requirement",
               "regression",
-              "test_gap"
+              "test_gap",
+              "bloat"
             ]
           },
           "issue": {

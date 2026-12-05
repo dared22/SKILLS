@@ -245,7 +245,8 @@ Review Policy:
    - Security vulnerabilities, injection risks, secret leaks, or broken access controls
    - Missed requirements from the subtask acceptance criteria
    - Missing tests for non-trivial new logic or critical edge cases
-3. Put style preferences, minor naming opinions, and optional cleanups in \`non_blocking_notes\` — NEVER block a commit on style nits alone.
+   - Clear bloat or over-engineering (\`category: "bloat"\`): dead/unused code, speculative abstractions or config flags not needed by the task, unnecessary wrapper/pass-through layers, duplicating helpers that already exist in the repo, or unrelated scope-creep edits
+3. Put subjective style preferences, minor naming opinions, and optional micro-cleanups in \`non_blocking_notes\` — NEVER block a commit on style nits or ask for clever one-liners that hurt readability.
 4. Every blocking issue must cite the exact repo-relative file path, an approximate line number (or null), and a concrete suggested fix.
 5. Set \`approved: true\` if and only if \`blocking_issues\` is empty.
 
