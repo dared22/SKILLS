@@ -41,15 +41,23 @@ Useful variants:
   ```bash
   ./scripts/codex-review.sh --base main --task "<subtask summary>"
   ```
+- **Reasoning effort override** (defaults to `medium`, or `CODEX_REVIEW_EFFORT`):
+  ```bash
+  ./scripts/codex-review.sh --effort low --staged --task "<subtask summary>"
+  ```
 - **Specific Codex model override**:
   ```bash
   ./scripts/codex-review.sh --model o3 --task "<subtask summary>"
   ```
 
 > **Note:** Invoke [codex-review.sh](./scripts/codex-review.sh) using its
-> resolved path from this skill's directory. The script automatically uses a
-> cross-process lockfile so parallel swarm workers do not collide on ChatGPT
-> rate limits.
+> resolved path from this skill's directory. By default it runs with
+> `--ignore-user-config --ignore-rules --disable multi_agent` and
+> `model_reasoning_effort=medium`, and passes a bounded inline diff (excluding
+> lockfile bodies) so reviews stay fast and token-efficient without booting MCP
+> servers or plugins (pass `--use-user-config` to opt back in). The script also
+> uses a cross-process lockfile so parallel swarm workers do not collide on
+> ChatGPT rate limits.
 
 ### 3. Interpret the verdict and iterate
 

@@ -16,6 +16,9 @@ SCOPE="uncommitted"
 BASE_BRANCH=""
 TASK_CONTEXT=""
 MODEL=""
+EFFORT="${CODEX_REVIEW_EFFORT:-medium}"
+MAX_DIFF_BYTES=60000
+IGNORE_USER_CONFIG=1
 OUT_FILE=""
 USE_LOCK=1
 VERBOSE=0
@@ -35,7 +38,9 @@ Scope options (choose at most one; default: --uncommitted):
 
 Review options:
   --task <text>         Subtask description / acceptance criteria for Codex to verify
-  --model <model>       Override the Codex model (defaults to ~/.codex/config.toml)
+  --model <model>       Override the Codex model (defaults to Codex CLI default)
+  --effort <level>      Reasoning effort: minimal, low, medium (default), high, xhigh
+  --use-user-config     Load ~/.codex/config.toml (MCPs/plugins); skipped by default to save tokens
   --out <file>          Also write the JSON verdict to <file>
   --stamp               Write approved diff hash to .git/codex-review-approved on pass
   --no-lock             Skip cross-worker serialization lock (not recommended in swarms)
@@ -75,6 +80,15 @@ while [[ $# -gt 0 ]]; do
       MODEL="$2"
       shift 2
       ;;
+    --effort)
+      [[ $# -ge 2 ]] || { echo "Error: --effort requires a level (minimal|low|medium|high|xhigh)" >&2; exit 2; }
+      EFFORT="$2"
+      shift 2
+      ;;
+    --use-user-config)
+      IGNORE_USER_CONFIG=0
+      shift
+      ;;
     --out)
       [[ $# -ge 2 ]] || { echo "Error: --out requires a file path" >&2; exit 2; }
       OUT_FILE="$2"
@@ -103,6 +117,15 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
+
+case "$EFFORT" in
+  minimal|low|medium|high|xhigh)
+    ;;
+  *)
+    echo "Error: invalid effort '$EFFORT' (expected minimal, low, medium, high, or xhigh)" >&2
+    exit 2
+    ;;
+esac
 
 # --- Preflight checks ---
 
@@ -207,17 +230,124 @@ if [[ "$USE_LOCK" -eq 1 ]]; then
   acquire_lock
 fi
 
+# --- Collect bounded inline diff (omits noisy lockfile bodies to save tokens) ---
+
+DIFF_FILE="${TMP_DIR}/diff.md"
+PROMPT_FILE="${TMP_DIR}/prompt.txt"
+
+python3 - "$REPO_ROOT" "$SCOPE" "$BASE_BRANCH" "$MAX_DIFF_BYTES" "$DIFF_FILE" <<'PY'
+import os
+import subprocess
+import sys
+
+repo_root, scope, base_branch, max_bytes_str, out_path = sys.argv[1:6]
+max_bytes = int(max_bytes_str)
+
+LOCKFILE_EXCLUDES = [
+    ":!uv.lock",
+    ":!package-lock.json",
+    ":!pnpm-lock.yaml",
+    ":!yarn.lock",
+    ":!Cargo.lock",
+    ":!poetry.lock",
+    ":!Gemfile.lock",
+    ":!go.sum",
+]
+
+def run_git(args):
+    return subprocess.check_output(["git", "-C", repo_root, *args], text=True, errors="replace")
+
+def read_untracked_snippets(paths):
+    snippets = []
+    for rel_path in paths:
+        full_path = os.path.join(repo_root, rel_path)
+        try:
+            with open(full_path, "r", encoding="utf-8", errors="replace") as fh:
+                content = fh.read(8000)
+            snippets.append(f"# New untracked file: {rel_path}\n{content}")
+        except OSError:
+            pass
+    return snippets
+
+sections = []
+
+if scope == "staged":
+    stat = run_git(["diff", "--cached", "--stat"]).strip()
+    diff = run_git(["diff", "--cached", "--", ".", *LOCKFILE_EXCLUDES]).strip()
+    sections.append(("Diff Stat (staged)", stat, ""))
+    sections.append(("Staged Diff (lockfile bodies omitted)", diff, "diff"))
+elif scope == "uncommitted":
+    stat_parts = []
+    staged_stat = run_git(["diff", "--cached", "--stat"]).strip()
+    unstaged_stat = run_git(["diff", "--stat"]).strip()
+    untracked = [
+        p for p in run_git(["ls-files", "--others", "--exclude-standard"]).splitlines() if p
+    ]
+    if staged_stat:
+        stat_parts.append("Staged:\n" + staged_stat)
+    if unstaged_stat:
+        stat_parts.append("Unstaged:\n" + unstaged_stat)
+    if untracked:
+        stat_parts.append("Untracked:\n" + "\n".join(f"  {p}" for p in untracked))
+    sections.append(("Change Summary", "\n\n".join(stat_parts), ""))
+
+    diff_parts = []
+    staged_diff = run_git(["diff", "--cached", "--", ".", *LOCKFILE_EXCLUDES]).strip()
+    unstaged_diff = run_git(["diff", "--", ".", *LOCKFILE_EXCLUDES]).strip()
+    if staged_diff:
+        diff_parts.append("# Staged diff\n" + staged_diff)
+    if unstaged_diff:
+        diff_parts.append("# Unstaged diff\n" + unstaged_diff)
+    diff_parts.extend(read_untracked_snippets(untracked))
+    sections.append(("Uncommitted Diff (lockfile bodies omitted)", "\n\n".join(diff_parts), "diff"))
+else:
+    stat = run_git(["diff", "--stat", f"{base_branch}...HEAD"]).strip()
+    staged_stat = run_git(["diff", "--cached", "--stat"]).strip()
+    unstaged_stat = run_git(["diff", "--stat"]).strip()
+    untracked = [
+        p for p in run_git(["ls-files", "--others", "--exclude-standard"]).splitlines() if p
+    ]
+    summary = [s for s in (stat, staged_stat, unstaged_stat) if s]
+    if untracked:
+        summary.append("Untracked:\n" + "\n".join(f"  {p}" for p in untracked))
+    sections.append((f"Change Summary (since {base_branch})", "\n\n".join(summary), ""))
+
+    branch_diff = run_git(["diff", f"{base_branch}...HEAD", "--", ".", *LOCKFILE_EXCLUDES]).strip()
+    staged_diff = run_git(["diff", "--cached", "--", ".", *LOCKFILE_EXCLUDES]).strip()
+    wt_diff = run_git(["diff", "--", ".", *LOCKFILE_EXCLUDES]).strip()
+    diff_parts = [p for p in (branch_diff, staged_diff, wt_diff) if p]
+    diff_parts.extend(read_untracked_snippets(untracked))
+    sections.append(("Diff (lockfile bodies omitted)", "\n\n".join(diff_parts), "diff"))
+
+fence = "`" * 3
+out_chunks = []
+for title, body, lang in sections:
+    if body:
+        out_chunks.append(f"### {title}\n{fence}{lang}\n{body}\n{fence}")
+bundle = "\n\n".join(out_chunks)
+encoded = bundle.encode("utf-8")
+if len(encoded) > max_bytes:
+    truncated = encoded[:max_bytes].decode("utf-8", errors="ignore")
+    bundle = (
+        f"{truncated}\n{fence}\n\n"
+        f"[Diff truncated at {max_bytes} bytes. Inspect remaining files directly with targeted read-only commands if needed.]"
+    )
+
+with open(out_path, "w", encoding="utf-8") as fh:
+    fh.write(bundle + "\n")
+PY
+
 # --- Build reviewer prompt ---
 
 case "$SCOPE" in
   staged)
-    SCOPE_INSTRUCTIONS="Review ONLY the currently staged changes (\`git diff --cached\`). You may read surrounding repository files for context, but limit findings to the staged diff and its direct interactions."
+    SCOPE_INSTRUCTIONS="Review ONLY the currently staged changes (\`git diff --cached\`). Limit findings to the staged diff and its direct interactions."
     ;;
   uncommitted)
-    SCOPE_INSTRUCTIONS="Review all uncommitted changes in this repository: staged changes (\`git diff --cached\`), unstaged changes (\`git diff\`), and any new untracked files (\`git ls-files --others --exclude-standard\`). Read surrounding files as needed to verify correctness."
+    SCOPE_INSTRUCTIONS="Review all uncommitted changes in this repository (staged, unstaged, and untracked files)."
     ;;
   base)
-    SCOPE_INSTRUCTIONS="Review all changes introduced since \`${BASE_BRANCH}\` (\`git diff ${BASE_BRANCH}...HEAD\`) plus any uncommitted or untracked changes in the working tree. Read surrounding files as needed to verify correctness."
+    SCOPE_INSTRUCTIONS="Review all changes introduced since \`${BASE_BRANCH}\` plus any uncommitted or untracked changes in the working tree."
     ;;
 esac
 
@@ -231,7 +361,7 @@ EOF
 )
 fi
 
-PROMPT=$(cat <<EOF
+cat > "$PROMPT_FILE" <<EOF
 You are acting as a strict, pragmatic senior code reviewer evaluating changes before a git commit.
 
 Scope:
@@ -239,20 +369,25 @@ ${SCOPE_INSTRUCTIONS}
 ${TASK_SECTION}
 
 Review Policy:
-1. Inspect the actual git diff and relevant surrounding files using read-only commands.
-2. Only add items to \`blocking_issues\` (and set \`approved: false\`) for real, concrete problems:
+1. The change summary and diff are provided inline below. Start from the inline diff; only inspect targeted surrounding lines of modified files when needed to verify a concrete bug or invariant.
+2. Be token-efficient and fast:
+   - Do NOT re-run \`git diff\` across the whole repo unless the inline diff was truncated.
+   - Do NOT run full test suites, linters, or live network/web lookups (the caller already runs tests locally).
+   - Do NOT read large unrelated files.
+3. Only add items to \`blocking_issues\` (and set \`approved: false\`) for real, concrete problems:
    - Bugs, logic errors, race conditions, crashes, or regressions
    - Security vulnerabilities, injection risks, secret leaks, or broken access controls
    - Missed requirements from the subtask acceptance criteria
    - Missing tests for non-trivial new logic or critical edge cases
    - Clear bloat or over-engineering (\`category: "bloat"\`): dead/unused code, speculative abstractions or config flags not needed by the task, unnecessary wrapper/pass-through layers, duplicating helpers that already exist in the repo, or unrelated scope-creep edits
-3. Put subjective style preferences, minor naming opinions, and optional micro-cleanups in \`non_blocking_notes\` — NEVER block a commit on style nits or ask for clever one-liners that hurt readability.
-4. Every blocking issue must cite the exact repo-relative file path, an approximate line number (or null), and a concrete suggested fix.
-5. Set \`approved: true\` if and only if \`blocking_issues\` is empty.
+4. Put subjective style preferences, minor naming opinions, and optional micro-cleanups in \`non_blocking_notes\` — NEVER block a commit on style nits or ask for clever one-liners that hurt readability.
+5. Every blocking issue must cite the exact repo-relative file path, an approximate line number (or null), and a concrete suggested fix.
+6. Set \`approved: true\` if and only if \`blocking_issues\` is empty.
 
 Return ONLY valid JSON conforming strictly to the provided output schema.
+
 EOF
-)
+cat "$DIFF_FILE" >> "$PROMPT_FILE"
 
 # --- Invoke Codex CLI ---
 
@@ -262,9 +397,15 @@ CODEX_ARGS=(
   --sandbox read-only
   --ephemeral
   --color never
+  --disable multi_agent
+  -c "model_reasoning_effort=${EFFORT}"
   --output-schema "$SCHEMA_PATH"
   -o "$VERDICT_FILE"
 )
+
+if [[ "$IGNORE_USER_CONFIG" -eq 1 ]]; then
+  CODEX_ARGS+=(--ignore-user-config --ignore-rules)
+fi
 
 if [[ -n "$MODEL" ]]; then
   CODEX_ARGS+=(--model "$MODEL")
@@ -273,12 +414,12 @@ fi
 CODEX_ARGS+=(-)
 
 if [[ "$VERBOSE" -eq 1 ]]; then
-  if ! printf '%s\n' "$PROMPT" | codex "${CODEX_ARGS[@]}" >&2; then
+  if ! codex "${CODEX_ARGS[@]}" < "$PROMPT_FILE" >&2; then
     echo "Error: codex exec failed." >&2
     exit 2
   fi
 else
-  if ! printf '%s\n' "$PROMPT" | codex "${CODEX_ARGS[@]}" >"$LOG_FILE" 2>&1; then
+  if ! codex "${CODEX_ARGS[@]}" < "$PROMPT_FILE" >"$LOG_FILE" 2>&1; then
     echo "Error: codex exec failed. Log output:" >&2
     tail -n 60 "$LOG_FILE" >&2
     exit 2
