@@ -17,10 +17,11 @@ CLI (`codex exec`) and iteratively fix blocking issues until Codex approves —
 
 Follow these steps for every subtask before committing:
 
-### 1. Finish implementation and local checks
-1. Complete the subtask changes.
-2. Run the project's tests, typechecks, and linters locally and confirm they pass.
-3. Review `git status` so only intended changes are present (no stray temp files).
+### 1. Finish implementation, simplify, and run local checks
+1. Complete the subtask changes using the simplest clear design that satisfies the requirements.
+2. Do a quick self-pass on your diff to trim bloat: delete dead/unused code, remove unnecessary wrapper layers or speculative abstractions, reuse existing repo utilities instead of duplicating them, and revert unrelated edits.
+3. Run the project's tests, typechecks, and linters locally and confirm they pass.
+4. Review `git status` so only intended changes are present (no stray temp files).
 
 ### 2. Run the Codex review script
 Execute the bundled script [codex-review.sh](./scripts/codex-review.sh) from the
@@ -41,6 +42,10 @@ Useful variants:
   ```bash
   ./scripts/codex-review.sh --base main --task "<subtask summary>"
   ```
+- **Dismiss a verified false positive on re-review** (repeatable):
+  ```bash
+  ./scripts/codex-review.sh --staged --dismissed "src/foo.py:42 - caller guarantees non-null" --task "<subtask summary>"
+  ```
 - **Reasoning effort override** (defaults to `medium`, or `CODEX_REVIEW_EFFORT`):
   ```bash
   ./scripts/codex-review.sh --effort low --staged --task "<subtask summary>"
@@ -51,23 +56,31 @@ Useful variants:
   ```
 
 > **Note:** Invoke [codex-review.sh](./scripts/codex-review.sh) using its
-> resolved path from this skill's directory. By default it runs with
-> `--ignore-user-config --ignore-rules --disable multi_agent` and
-> `model_reasoning_effort=medium`, and passes a bounded inline diff (excluding
-> lockfile bodies) so reviews stay fast and token-efficient without booting MCP
-> servers or plugins (pass `--use-user-config` to opt back in). The script also
-> uses a cross-process lockfile so parallel swarm workers do not collide on
-> ChatGPT rate limits.
+> resolved path from this skill's directory.
+> - **Automatic convergence:** The script persists lightweight round state in
+>   `.git/codex-review-state/` (cleared automatically on approval or when `HEAD`
+>   changes). Round 1 runs a full diff review; Rounds 2–3 automatically run an
+>   **incremental delta re-review** with prior findings and dismissed invariants
+>   so Codex verifies fixes without re-flagging untouched code or repeating
+>   old findings.
+> - **Repo guidelines:** If the repository contains `REVIEW.md` (or
+>   `.agents/REVIEW.md`), the script automatically injects it into the reviewer
+>   prompt.
+> - **Token efficiency & locking:** Runs with `--ignore-user-config
+>   --ignore-rules --disable multi_agent`, `model_reasoning_effort=medium`, a
+>   bounded inline diff (omitting lockfile bodies), and a cross-process lockfile
+>   so parallel swarm workers do not collide on ChatGPT rate limits.
 
 ### 3. Interpret the verdict and iterate
 
 The script validates Codex's output against
-[review-schema.json](./resources/review-schema.json) and prints strict JSON:
+[review-schema.json](./resources/review-schema.json), appends round metadata,
+and prints strict JSON:
 
 ```json
 {
   "approved": false,
-  "summary": "...",
+  "summary": "1 blocking issue found.",
   "blocking_issues": [
     {
       "file": "src/foo.py",
@@ -78,24 +91,31 @@ The script validates Codex's output against
       "suggested_fix": "..."
     }
   ],
-  "non_blocking_notes": ["..."]
+  "non_blocking_notes": ["..."],
+  "round": 1,
+  "max_rounds": 3,
+  "round_cap_reached": false
 }
 ```
 
 Handle the exit code as follows:
 
 - **Exit code `0` (`approved: true`)**:
-  - Proceed to `git commit` for the subtask.
+  - Proceed to `git commit` for the subtask (session state is cleared automatically).
   - Mention any helpful `non_blocking_notes` briefly in your handoff/summary if relevant, without delaying the commit.
 
-- **Exit code `1` (`approved: false`)**:
-  - Read every item in `blocking_issues`.
-  - Fix each valid issue cleanly. (If you believe a finding is a false positive, verify directly in the code and re-run with a brief note in `--task` explaining the verified invariant.)
+- **Exit code `1` (`approved: false`, rounds remaining)**:
+  - Read every item in `blocking_issues`. If a finding identifies a **class of bug**, fix *every* instance across the diff, not just one line.
+  - If you verify a finding is a false positive directly in the code, pass `--dismissed "<file:line - concise verified reason>"` on the next run so Codex does not repeat it.
   - Re-run local tests/linters to ensure your fix did not introduce regressions.
-  - Re-stage if using `--staged`, then re-run `codex-review.sh`.
-  - **Iteration cap: max 3 rounds.** If Codex still returns `approved: false` after 3 review rounds, **stop and escalate** to the swarm coordinator or user with the remaining `blocking_issues` — do **not** loop indefinitely and do **not** force-commit unapproved code.
+  - Re-stage if using `--staged`, then re-run `codex-review.sh` (it automatically advances to the next incremental round).
+
+- **Exit code `3` (`round_cap_reached: true`)**:
+  - The hard 3-round cap was reached with blocking issues still unresolved.
+  - **Stop patching and step back:** reconsider whether the underlying approach is flawed, or escalate to the swarm coordinator / user with the remaining `blocking_issues` and a short summary of what was tried.
+  - Do **not** blindly pass `--reset` to keep looping and do **not** force-commit unapproved code.
 
 - **Exit code `2` (tool/environment error)**:
   - Do **not** silently skip review and commit.
-  - Inspect stderr (e.g., `codex login` expired, rate limit hit, empty diff, missing CLI).
+  - Inspect stderr (e.g., `codex login` expired, rate limit hit, empty diff, no code changes since prior round, missing CLI).
   - Retry once if transient (such as a temporary network/rate-limit error); otherwise stop and report the blocker to the coordinator or user.

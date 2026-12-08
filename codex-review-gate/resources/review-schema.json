@@ -9,17 +9,17 @@
     },
     "summary": {
       "type": "string",
-      "description": "Brief 1-3 sentence summary of the review outcome."
+      "description": "Brief 1-3 sentence summary starting with the blocking issue count (or plainly stating there is nothing to fix)."
     },
     "blocking_issues": {
       "type": "array",
-      "description": "Concrete defects that must be fixed before committing. Must be empty when approved is true.",
+      "description": "Concrete defects introduced by this diff that must be fixed before committing. Must be empty when approved is true.",
       "items": {
         "type": "object",
         "properties": {
           "file": {
             "type": "string",
-            "description": "Repo-relative path to the affected file."
+            "description": "Repo-relative path to the primary affected file."
           },
           "line": {
             "type": ["integer", "null"],
@@ -44,11 +44,11 @@
           },
           "issue": {
             "type": "string",
-            "description": "Clear, specific explanation of what is wrong and why it matters."
+            "description": "Clear, evidence-backed explanation of what is wrong and why it matters. If the same class of bug appears in multiple places in the diff, list all affected file:line locations in this single finding."
           },
           "suggested_fix": {
             "type": "string",
-            "description": "Concrete, actionable guidance on how to fix the issue."
+            "description": "Concrete, actionable guidance covering all affected locations."
           }
         },
         "required": [
@@ -64,7 +64,7 @@
     },
     "non_blocking_notes": {
       "type": "array",
-      "description": "Optional suggestions, minor cleanups, or style nits that do NOT block committing.",
+      "description": "Optional suggestions, minor cleanups, or style nits that do NOT block committing. Prefix pre-existing issues outside the diff with '[pre-existing]'.",
       "items": {
         "type": "string"
       }
